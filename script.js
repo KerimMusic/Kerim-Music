@@ -15643,3 +15643,451 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 200);
 
 })();
+/* ============================================================
+   6. 🆕 SISTEMA DE MONEDAS VIRTUALES
+   ============================================================ */
+(function () {
+    'use strict';
+
+    /* -------- Configuración -------- */
+    const COINS_PER_MINUTE     = 1;      // 1 min = 1 moneda
+    const MXN_PER_COIN         = 1.00;   // 1 moneda = $1.00 MXN
+    const ADS_REMOVAL_COST     = 399;    // 399 monedas = $399.00 MXN
+    const ADS_REMOVAL_DAYS     = 30;     // 1 mes sin anuncios
+    const TICK_MS              = 1000;   // revisar cada segundo
+    const MIN_SECONDS_TO_COIN  = 60;     // cada 60 s se suma 1 moneda
+    const MAX_HISTORY          = 30;
+
+    /* -------- Estado en memoria -------- */
+    let coinsBalance    = 0;
+    let adsFreeUntil    = 0;        // timestamp (ms) hasta cuando no hay anuncios
+    let coinsHistory    = [];       // [{ desc, amount, date }]
+    let secondsAccum    = 0;        // segundos acumulados del minuto en curso
+    let tickTimer       = null;
+    let saveTimer       = null;
+    let isTracking      = false;    // si el audio principal está sonando
+    let lastToastAt     = 0;
+
+    /* -------- Referencias UI -------- */
+    let elModal, elBalance, elBalanceMxn, elProgressText, elProgressFill,
+        elHint, elRedeemBtn, elAdsStatus, elRedeemNote, elHistoryList,
+        elHistoryEmpty, elFloating, elFloatingCount, elToast;
+
+    /* -------- Helpers -------- */
+    function uid() {
+        return (window.__currentUser && window.__currentUser.uid) || null;
+    }
+
+    function fmtMxn(n) {
+        try {
+            return '$' + (Number(n) || 0).toLocaleString('es-MX', {
+                minimumFractionDigits: 2, maximumFractionDigits: 2
+            }) + ' MXN';
+        } catch (_) {
+            return '$' + (Number(n) || 0).toFixed(2) + ' MXN';
+        }
+    }
+
+    function fmtDate(ts) {
+        try {
+            const d = ts instanceof Date ? ts : new Date(ts);
+            return d.toLocaleDateString('es-MX', {
+                day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'
+            });
+        } catch (_) { return ''; }
+    }
+
+    function nowMs() { return Date.now(); }
+
+    function isAdsFree() {
+        return adsFreeUntil > nowMs();
+    }
+
+    /* -------- Persistencia en Firestore -------- */
+    async function loadCoinsFromFirestore() {
+        const u = uid();
+        if (!u) return;
+        try {
+            const ref = db.collection('monedas_usuarios').doc(u);
+            const snap = await ref.get();
+            if (snap.exists) {
+                const d = snap.data() || {};
+                coinsBalance = Number(d.balance) || 0;
+                adsFreeUntil = Number(d.adsFreeUntil) || 0;
+                coinsHistory = Array.isArray(d.history) ? d.history : [];
+                secondsAccum = Number(d.secondsAccum) || 0;
+                // Normalizar fechas
+                coinsHistory = coinsHistory.map(h => ({
+                    desc: h.desc || '',
+                    amount: Number(h.amount) || 0,
+                    date: (h.date && typeof h.date.toDate === 'function')
+                        ? h.date.toDate() : (h.date instanceof Date ? h.date : new Date(h.date || 0))
+                })).slice(-MAX_HISTORY);
+            } else {
+                await ref.set({
+                    balance: 0,
+                    adsFreeUntil: 0,
+                    history: [],
+                    secondsAccum: 0,
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                }, { merge: true });
+            }
+        } catch (e) {
+            console.warn('[COINS] Error cargando desde Firestore:', e);
+        }
+        renderAll();
+    }
+
+    async function saveCoinsToFirestore() {
+        const u = uid();
+        if (!u) return;
+        try {
+            const ref = db.collection('monedas_usuarios').doc(u);
+            const historyDb = coinsHistory.map(h => ({
+                desc: h.desc,
+                amount: h.amount,
+                date: firebase.firestore.Timestamp.fromDate(h.date)
+            }));
+            await ref.set({
+                balance: coinsBalance,
+                adsFreeUntil: adsFreeUntil,
+                history: historyDb,
+                secondsAccum: secondsAccum,
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+            }, { merge: true });
+        } catch (e) {
+            console.warn('[COINS] Error guardando en Firestore:', e);
+        }
+    }
+
+    function scheduleSave() {
+        if (saveTimer) return;
+        saveTimer = setTimeout(() => {
+            saveTimer = null;
+            saveCoinsToFirestore();
+        }, 4000);
+    }
+
+    /* -------- Historial -------- */
+    function addHistory(desc, amount) {
+        coinsHistory.push({ desc, amount, date: new Date() });
+        if (coinsHistory.length > MAX_HISTORY) {
+            coinsHistory = coinsHistory.slice(-MAX_HISTORY);
+        }
+    }
+
+    /* -------- Toast -------- */
+    function showToast(text) {
+        if (!elToast) return;
+        const t = nowMs();
+        if (t - lastToastAt < 1500) return;
+        lastToastAt = t;
+        elToast.textContent = text;
+        elToast.classList.add('visible');
+        setTimeout(() => elToast.classList.remove('visible'), 2200);
+    }
+
+    /* -------- Render -------- */
+    function renderAll() {
+        // Saldo
+        if (elBalance) elBalance.textContent = coinsBalance;
+        if (elFloatingCount) elFloatingCount.textContent = coinsBalance;
+        if (elBalanceMxn) elBalanceMxn.textContent = fmtMxn(coinsBalance * MXN_PER_COIN);
+
+        // Progreso
+        const pct = Math.min(100, (coinsBalance / ADS_REMOVAL_COST) * 100);
+        if (elProgressFill) elProgressFill.style.width = pct + '%';
+        if (elProgressText) {
+            elProgressText.textContent =
+                Math.min(coinsBalance, ADS_REMOVAL_COST) + ' / ' + ADS_REMOVAL_COST;
+        }
+        if (elHint) {
+            if (isAdsFree()) {
+                elHint.textContent = '✅ Tienes anuncios desactivados hasta ' +
+                    fmtDate(adsFreeUntil) + '.';
+            } else if (coinsBalance >= ADS_REMOVAL_COST) {
+                elHint.textContent = '🎉 ¡Ya puedes canjear 1 mes sin anuncios!';
+            } else {
+                const falta = ADS_REMOVAL_COST - coinsBalance;
+                elHint.textContent = 'Te faltan ' + falta +
+                    ' monedas (' + fmtMxn(falta * MXN_PER_COIN) + ') para quitar anuncios.';
+            }
+        }
+
+        // Botón canjear
+        if (elRedeemBtn) {
+            if (isAdsFree()) {
+                elRedeemBtn.disabled = true;
+                elRedeemBtn.textContent = 'Activo';
+            } else if (coinsBalance >= ADS_REMOVAL_COST) {
+                elRedeemBtn.disabled = false;
+                elRedeemBtn.textContent = 'Canjear';
+            } else {
+                elRedeemBtn.disabled = true;
+                elRedeemBtn.textContent = 'Canjear';
+            }
+        }
+        if (elAdsStatus) {
+            if (isAdsFree()) {
+                elAdsStatus.textContent = 'Sin anuncios hasta ' + fmtDate(adsFreeUntil);
+            } else {
+                elAdsStatus.textContent = 'No activo';
+            }
+        }
+
+        // Historial
+        if (elHistoryList) {
+            elHistoryList.innerHTML = '';
+            const items = coinsHistory.slice().reverse();
+            if (!items.length) {
+                if (elHistoryEmpty) elHistoryEmpty.style.display = '';
+            } else {
+                if (elHistoryEmpty) elHistoryEmpty.style.display = 'none';
+                items.forEach(h => {
+                    const div = document.createElement('div');
+                    div.className = 'coins-history-item';
+                    const left = document.createElement('div');
+                    const desc = document.createElement('div');
+                    desc.className = 'ch-desc';
+                    desc.textContent = h.desc;
+                    const date = document.createElement('div');
+                    date.className = 'ch-date';
+                    date.textContent = fmtDate(h.date);
+                    left.appendChild(desc);
+                    left.appendChild(date);
+                    const amt = document.createElement('div');
+                    amt.className = 'ch-amount' + (h.amount < 0 ? ' negative' : '');
+                    amt.textContent = (h.amount > 0 ? '+' : '') + h.amount;
+                    div.appendChild(left);
+                    div.appendChild(amt);
+                    elHistoryList.appendChild(div);
+                });
+            }
+        }
+    }
+
+    /* -------- Lógica de acumulación -------- */
+    function tick() {
+        if (!isTracking) return;
+        const audio = document.getElementById('audio-player');
+        if (!audio || audio.paused || audio.ended) return;
+
+        secondsAccum += 1;
+        if (secondsAccum >= MIN_SECONDS_TO_COIN) {
+            secondsAccum = 0;
+            coinsBalance += COINS_PER_MINUTE;
+            addHistory('Reproducción (+1 min)', COINS_PER_MINUTE);
+            renderAll();
+            scheduleSave();
+            showToast('🪙 +' + COINS_PER_MINUTE + ' moneda');
+        } else {
+            // Guardado periódico del acumulador
+            if (secondsAccum % 15 === 0) scheduleSave();
+        }
+    }
+
+    function startTracking() {
+        if (tickTimer) return;
+        tickTimer = setInterval(tick, TICK_MS);
+    }
+    function stopTracking() {
+        // No detenemos el timer, solo marcamos estado
+    }
+
+    /* -------- Hook al reproductor principal -------- */
+    function hookAudio() {
+        const audio = document.getElementById('audio-player');
+        if (!audio) { setTimeout(hookAudio, 300); return; }
+        if (audio.dataset.coinsHooked === '1') return;
+        audio.dataset.coinsHooked = '1';
+
+        audio.addEventListener('play', () => {
+            isTracking = true;
+            startTracking();
+        });
+        audio.addEventListener('pause', () => {
+            isTracking = false;
+            if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+            saveCoinsToFirestore();
+        });
+        audio.addEventListener('ended', () => {
+            isTracking = false;
+            saveCoinsToFirestore();
+        });
+    }
+
+    /* -------- Integración con anuncios -------- */
+    // Exponemos un chequeo global que el gestor de anuncios puede consultar
+    window.__coinsIsAdsFree = function () { return isAdsFree(); };
+
+    // Parcheamos el gestor de anuncios: si el usuario tiene "sin anuncios",
+    // se saltan automáticamente (sin romper nada de lo existente).
+    function patchAdManager() {
+        if (window.__coinsAdPatched) return;
+        const api = window.__adsApi;
+        if (!api || typeof api.setSkipAutoTrigger !== 'function') {
+            setTimeout(patchAdManager, 400);
+            return;
+        }
+        window.__coinsAdPatched = true;
+
+        // Guardamos referencia al original de setSkipAutoTrigger
+        const originalSetSkip = api.setSkipAutoTrigger;
+
+        // Sincronizamos el estado inicial
+        if (isAdsFree()) originalSetSkip(true);
+
+        // Exponemos función para que otros módulos actualicen el estado
+        window.__coinsSyncAds = function () {
+            if (isAdsFree()) originalSetSkip(true);
+            else originalSetSkip(false);
+        };
+
+        // Además, interceptamos el ciclo de anuncios por si acaso
+        const originalMostrarCiclo = api.mostrarCiclo;
+        if (typeof originalMostrarCiclo === 'function') {
+            api.mostrarCiclo = function (onComplete) {
+                if (isAdsFree()) {
+                    if (typeof onComplete === 'function') onComplete();
+                    return Promise.resolve();
+                }
+                return originalMostrarCiclo.call(api, onComplete);
+            };
+        }
+    }
+
+    /* -------- Canje -------- */
+    async function redeemAdsRemoval() {
+        if (isAdsFree()) {
+            if (elRedeemNote) elRedeemNote.textContent = 'Ya tienes los anuncios desactivados.';
+            return;
+        }
+        if (coinsBalance < ADS_REMOVAL_COST) {
+            if (elRedeemNote) elRedeemNote.textContent = 'No tienes suficientes monedas.';
+            return;
+        }
+        const u = uid();
+        if (!u) return;
+
+        coinsBalance -= ADS_REMOVAL_COST;
+        const nuevaFecha = nowMs() + ADS_REMOVAL_DAYS * 24 * 60 * 60 * 1000;
+        adsFreeUntil = Math.max(adsFreeUntil, nuevaFecha);
+        addHistory('Canje: quitar anuncios 1 mes', -ADS_REMOVAL_COST);
+        renderAll();
+        await saveCoinsToFirestore();
+        if (typeof window.__coinsSyncAds === 'function') window.__coinsSyncAds();
+        if (elRedeemNote) elRedeemNote.textContent = '✅ ¡Listo! Anuncios desactivados por 30 días.';
+        showToast('🎉 Anuncios desactivados por 30 días');
+    }
+
+    /* -------- Eventos UI -------- */
+    function bindUI() {
+        elModal = document.getElementById('coins-modal');
+        elBalance = document.getElementById('coins-balance-value');
+        elBalanceMxn = document.getElementById('coins-balance-mxn');
+        elProgressText = document.getElementById('coins-progress-text');
+        elProgressFill = document.getElementById('coins-progress-fill');
+        elHint = document.getElementById('coins-progress-hint');
+        elRedeemBtn = document.getElementById('coins-redeem-ads-btn');
+        elAdsStatus = document.getElementById('coins-ads-status');
+        elRedeemNote = document.getElementById('coins-redeem-note');
+        elHistoryList = document.getElementById('coins-history-list');
+        elHistoryEmpty = document.getElementById('coins-history-empty');
+        elFloating = document.getElementById('coins-floating');
+        elFloatingCount = document.getElementById('coins-floating-count');
+        elToast = document.getElementById('coins-toast');
+
+        function openModal() {
+            if (!elModal) return;
+            elModal.classList.add('visible');
+            elModal.setAttribute('aria-hidden', 'false');
+            renderAll();
+        }
+        function closeModal() {
+            if (!elModal) return;
+            elModal.classList.remove('visible');
+            elModal.setAttribute('aria-hidden', 'true');
+        }
+
+        const closeBtn = document.getElementById('coins-modal-close');
+        const backdrop = document.getElementById('coins-modal-backdrop');
+        if (closeBtn) closeBtn.addEventListener('click', closeModal);
+        if (backdrop) backdrop.addEventListener('click', closeModal);
+
+        if (elFloating) {
+            elFloating.addEventListener('click', openModal);
+            elFloating.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openModal(); }
+            });
+        }
+
+        const menuLink = document.getElementById('coins-link');
+        if (menuLink) {
+            menuLink.addEventListener('click', (e) => {
+                e.preventDefault();
+                const sm = document.getElementById('submenu');
+                const so = document.getElementById('submenu-overlay');
+                if (sm) sm.classList.remove('visible');
+                if (so) so.classList.remove('visible');
+                setTimeout(openModal, 120);
+            });
+        }
+
+        if (elRedeemBtn) {
+            elRedeemBtn.addEventListener('click', redeemAdsRemoval);
+        }
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && elModal && elModal.classList.contains('visible')) {
+                closeModal();
+            }
+        });
+    }
+
+    /* -------- Esperar sesión y luego cargar -------- */
+    function waitForAuth() {
+        if (!firebase || !firebase.auth) { setTimeout(waitForAuth, 400); return; }
+        firebase.auth().onAuthStateChanged((user) => {
+            if (user) {
+                loadCoinsFromFirestore().then(() => {
+                    if (typeof window.__coinsSyncAds === 'function') window.__coinsSyncAds();
+                });
+            } else {
+                // Reset en memoria al cerrar sesión
+                coinsBalance = 0;
+                adsFreeUntil = 0;
+                coinsHistory = [];
+                secondsAccum = 0;
+                renderAll();
+            }
+        });
+    }
+
+    /* -------- Init -------- */
+    function init() {
+        bindUI();
+        hookAudio();
+        patchAdManager();
+        startTracking();
+        waitForAuth();
+
+        // Reintentar patch de anuncios periódicamente por si se inicializa tarde
+        let tries = 0;
+        const patchInterval = setInterval(() => {
+            tries++;
+            if (window.__coinsAdPatched || tries > 40) { clearInterval(patchInterval); return; }
+            patchAdManager();
+        }, 500);
+
+        // Guardar antes de salir
+        window.addEventListener('beforeunload', () => {
+            if (uid()) saveCoinsToFirestore();
+        });
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})();
