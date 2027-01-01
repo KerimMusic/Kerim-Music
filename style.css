@@ -6561,3 +6561,167 @@ body[data-theme="light"] .fs-v2-change-mode-item svg {
     text-align: center;
     padding: 14px 0;
 }
+/* ============================================================
+   🆕 PUBLICIDAD EN INICIO Y COMUNIDAD — ESTILOS
+   ============================================================ */
+
+/* ---------- Anuncio en Inicio (cuadrado 1:1, integrado con canciones) ---------- */
+.ad-home-item {
+    position: relative;
+    flex: 0 0 auto;
+    width: 150px;
+    height: 150px;
+    border-radius: 14px;
+    overflow: hidden;
+    background: #1a1a1a;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.ad-home-item:active { transform: scale(0.96); }
+.ad-home-item:hover  { box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5); }
+
+.ad-home-media {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    background: #000;
+}
+
+.ad-home-badge {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    padding: 3px 8px;
+    background: rgba(0, 0, 0, 0.72);
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    border-radius: 6px;
+    text-transform: uppercase;
+    pointer-events: none;
+    z-index: 2;
+}
+
+/* ---------- Botón de bocina (compartido Inicio / Comunidad) ---------- */
+.ad-sound-btn {
+    position: absolute;
+    bottom: 8px;
+    right: 8px;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(0, 0, 0, 0.72);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    z-index: 3;
+    padding: 0;
+    transition: background 0.15s ease, transform 0.15s ease;
+    -webkit-tap-highlight-color: transparent;
+}
+.ad-sound-btn:active { transform: scale(0.9); }
+.ad-sound-btn svg { width: 16px; height: 16px; display: block; }
+.ad-sound-btn.sound-on { background: rgba(255, 179, 0, 0.95); color: #1a1a1a; }
+
+/* ---------- Anuncio en Comunidad (estilo publicación patrocinada) ---------- */
+.ad-community-post {
+    position: relative;
+    background: #16161a;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 16px;
+    overflow: hidden;
+    margin-bottom: 12px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+.ad-community-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+}
+
+.ad-community-avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #ffb300, #ff8f00);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    flex-shrink: 0;
+}
+
+.ad-community-name {
+    font-size: 14px;
+    font-weight: 800;
+    color: #ffffff;
+    line-height: 1.2;
+}
+
+.ad-community-label {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.55);
+    margin-top: 2px;
+}
+
+.ad-community-body {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    background: #000;
+    overflow: hidden;
+    cursor: pointer;
+}
+
+.ad-community-media {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.ad-community-text {
+    padding: 12px 14px;
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.85);
+    line-height: 1.45;
+}
+
+.ad-community-cta {
+    display: inline-block;
+    margin-top: 8px;
+    padding: 7px 14px;
+    background: linear-gradient(135deg, #ffb300, #ff8f00);
+    color: #1a1a1a;
+    font-size: 12px;
+    font-weight: 800;
+    border-radius: 999px;
+    text-decoration: none;
+    border: none;
+    cursor: pointer;
+}
+
+/* ---------- Sección de anuncios en Inicio ---------- */
+.ad-home-section {
+    margin: 8px 0 4px;
+}
+.ad-home-row {
+    display: flex;
+    gap: 12px;
+    overflow-x: auto;
+    padding: 6px 2px 10px;
+    scrollbar-width: none;
+}
+.ad-home-row::-webkit-scrollbar { display: none; }
